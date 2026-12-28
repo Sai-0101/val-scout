@@ -693,7 +693,7 @@ function searchTeams(q) {
     else if (aliasLow.includes(q)) scored.push({ score: 2, raw: t, aliases });
   }
   scored.sort((a, b) => a.score - b.score || String(a.raw.name || "").localeCompare(String(b.raw.name || "")));
-  return scored.slice(0, 14).map(({ raw, aliases }) => {
+  return scored.map(({ raw, aliases }) => {
     const count = raw.roster?.length || 0;
     const subParts = [];
     if (aliases) subParts.push(`aka ${aliases}`);
@@ -714,7 +714,7 @@ function searchPlayers(q) {
 
     if (!q) {
       scored.push({ score: 2, raw: p, aliases });
-      if (scored.length >= 40) break;
+
       continue;
     }
     if (nameLow.startsWith(q)) scored.push({ score: 0, raw: p, aliases });
@@ -723,7 +723,7 @@ function searchPlayers(q) {
     else if (teamLow.includes(q)) scored.push({ score: 3, raw: p, aliases });
   }
   scored.sort((a, b) => a.score - b.score || String(a.raw.name || "").localeCompare(String(b.raw.name || "")));
-  return scored.slice(0, 14).map(({ raw, aliases }) => {
+  return scored.map(({ raw, aliases }) => {
     const parts = [];
     if (raw.latest_team_name) parts.push(raw.latest_team_name);
     if (aliases) parts.push(`aka ${aliases}`);

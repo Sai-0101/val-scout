@@ -1,44 +1,25 @@
 import csv
 import json
-import os
-import secrets
 from collections import defaultdict
 from pathlib import Path
-from flask import Flask, Response, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request
 
 app = Flask(__name__)
+DATA_DIR = Path(__file__).resolve().parent / "data"
 
+# Load Phase 1 index once at startup
+with open(DATA_DIR / "lookup.json", encoding="utf-8-sig") as f:
+    LOOKUP = json.load(f)
 
-def resolve_data_dir() -> Path:
-    env_dir = os.environ.get("DATA_DIR", "").strip()
-    if env_dir:
-        return Path(env_dir)
-    if Path("/etc/secrets/lookup.json").exists():
-        return Path("/etc/secrets")
-    return Path("data")
-
-
-DATA_DIR = resolve_data_dir()
-DEMO_PASSCODE = os.environ.get("DEMO_PASSCODE", "")
-
-LOOKUP_PATH = DATA_DIR / "lookup.json"
-GAMES_PATH = DATA_DIR / "player_games.csv"
-COMBAT_PATH = DATA_DIR / "player_combat.csv"
-
-LOOKUP: dict = {"teams": [], "players": [], "maps": [], "patches": []}
-PLAYER_MAP: dict[str, dict] = {}
+PLAYER_MAP = {p["player_id"]: p for p in LOOKUP["players"]}
 ROWS_BY_PLAYER_MAP: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
-DATA_LOADED = False
 
-if LOOKUP_PATH.exists() and GAMES_PATH.exists():
-    with open(LOOKUP_PATH, encoding="utf-8") as f:
-        LOOKUP = json.load(f)
-    PLAYER_MAP = {p["player_id"]: p for p in LOOKUP["players"]}
-    with open(GAMES_PATH, newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            ROWS_BY_PLAYER_MAP[(row["player_id"], row["map"].lower())].append(row)
-    DATA_LOADED = True
+with open(DATA_DIR / "player_games.csv", newline="", encoding="utf-8-sig") as f:
+    for row in csv.DictReader(f):
+        ROWS_BY_PLAYER_MAP[(row["player_id"], row["map"].lower())].append(row)
 
+# Optionally load Phase 2B combat & sniper telemetry keyed by (series_id, game_id, player_id)
+COMBAT_PATH = DATA_DIR / "player_combat.csv"
 COMBAT_BY_KEY: dict[tuple[str, str, str], dict[str, int | str]] = {}
 COMBAT_LOADED = False
 
@@ -51,7 +32,7 @@ def to_int(val: str | None) -> int:
 
 
 if COMBAT_PATH.exists():
-    with open(COMBAT_PATH, newline="", encoding="utf-8") as f:
+    with open(COMBAT_PATH, newline="", encoding="utf-8-sig") as f:
         for row in csv.DictReader(f):
             key = (str(row["series_id"]), str(row["game_id"]), str(row["player_id"]))
             COMBAT_BY_KEY[key] = {
@@ -66,36 +47,6 @@ if COMBAT_PATH.exists():
     COMBAT_LOADED = bool(COMBAT_BY_KEY)
 
 
-@app.before_request
-def optional_demo_gate():
-    if not DEMO_PASSCODE or request.path in {"/health", "/robots.txt"}:
-        return None
-    auth = request.authorization
-    if auth and secrets.compare_digest(auth.password or "", DEMO_PASSCODE):
-        return None
-    return Response(
-        "Passcode required for hackathon judge demo.",
-        401,
-        {"WWW-Authenticate": 'Basic realm="VAL-SCOUT Demo"'},
-    )
-
-
-@app.after_request
-def add_noindex_header(response):
-    response.headers["X-Robots-Tag"] = "noindex, nofollow"
-    return response
-
-
-@app.route("/robots.txt")
-def robots_txt():
-    return Response("User-agent: *\nDisallow: /\n", mimetype="text/plain")
-
-
-@app.route("/health")
-def health():
-    return jsonify({"status": "ok", "data_loaded": DATA_LOADED, "has_combat": COMBAT_LOADED})
-
-
 @app.route("/")
 def index():
     return render_template("index.html")
@@ -103,15 +54,6 @@ def index():
 
 @app.route("/api/meta")
 def api_meta():
-    if not DATA_LOADED:
-        return jsonify({
-            "error": "Dataset files not found. Set DATA_DIR or run build_player_csv.py locally.",
-            "teams": [],
-            "players": [],
-            "maps": [],
-            "patches": [],
-            "has_combat": False,
-        }), 503
     payload = dict(LOOKUP)
     payload["has_combat"] = COMBAT_LOADED
     payload["combat_rows"] = len(COMBAT_BY_KEY)
