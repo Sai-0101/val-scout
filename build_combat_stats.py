@@ -10,13 +10,14 @@ from collections import defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 
-DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "stl-hackathon-2026-grid-starter"
+BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_DATA_DIR = BASE_DIR.parent / "stl-hackathon-2026-grid-starter"
 DATA_DIR = Path(os.environ.get("STL_DATA_DIR") or DEFAULT_DATA_DIR)
 VAL_DIR = DATA_DIR / "val"
-OUT_DIR = Path("data")
+OUT_DIR = BASE_DIR / "data"
 OUT_PATH = OUT_DIR / "player_combat.csv"
 
-INVENTORY_KEYS = {"inventory", "weapons", "loadout", "items"}
+INVENTORY_KEYS = ("inventory", "weapons", "loadout", "items")
 OP_NAMES = {"operator"}
 SNIPER_NAMES = {"operator", "outlaw", "marshal"}
 
@@ -28,7 +29,9 @@ def open_zst_text(path: Path):
     except ImportError:
         import zstandard
         with open(path, "rb") as raw:
-            with zstandard.ZstdDecompressor().stream_reader(raw) as reader:
+            with zstandard.ZstdDecompressor().stream_reader(
+                raw, read_across_frames=True
+            ) as reader:
                 with io.TextIOWrapper(reader, encoding="utf-8") as text:
                     yield text
     else:
@@ -41,7 +44,7 @@ def is_true(val) -> bool:
 
 
 def read_csv(rel_path: str) -> list[dict[str, str]]:
-    with open(DATA_DIR / rel_path, newline="", encoding="utf-8") as f:
+    with open(DATA_DIR / rel_path, newline="", encoding="utf-8-sig") as f:
         return list(csv.DictReader(f))
 
 
@@ -57,12 +60,12 @@ def load_valid_meta() -> tuple[dict[str, dict[str, dict]], dict[tuple[str, str, 
             continue
         if "finished" in g and not is_true(g["finished"]):
             continue
-        sid = str(g["series_id"])
-        gid = str(g["game_id"])
-        sess = str(g.get("session", ""))
+        sid = str(g["series_id"]).strip()
+        gid = str(g["game_id"]).strip()
+        sess = str(g.get("session", "")).strip()
         valid_session_keys.add((sid, gid, sess))
         games_by_series[sid][gid] = {
-            "map": g.get("map", ""),
+            "map": g.get("map", "").strip(),
             "session": sess,
         }
 
@@ -70,12 +73,16 @@ def load_valid_meta() -> tuple[dict[str, dict[str, dict]], dict[tuple[str, str, 
     for r in read_csv("meta/rosters.csv"):
         if "title" in r and r["title"] != "val":
             continue
-        skey = (str(r["series_id"]), str(r["game_id"]), str(r.get("session", "")))
+        skey = (
+            str(r["series_id"]).strip(),
+            str(r["game_id"]).strip(),
+            str(r.get("session", "")).strip(),
+        )
         if skey not in valid_session_keys:
             continue
         agent = r.get("character_name", "").strip()
         if agent:
-            roster_agent[(skey[0], skey[1], str(r["player_id"]))] = agent
+            roster_agent[(skey[0], skey[1], str(r["player_id"]).strip())] = agent
 
     return games_by_series, roster_agent
 
@@ -88,27 +95,32 @@ def extract_series_id(path: Path) -> str:
     return m2.group(1) if m2 else path.stem
 
 
-def extract_weapons_from_node(node, out: set[str]) -> None:
+def extract_snipers_from_node(node, out: set[str]) -> None:
     if isinstance(node, dict):
         name = node.get("name")
-        if isinstance(name, str) and name.strip():
-            out.add(name.strip().lower())
+        if isinstance(name, str):
+            low = name.strip().lower()
+            if low in SNIPER_NAMES:
+                out.add(low)
         for v in node.values():
             if isinstance(v, (dict, list)):
-                extract_weapons_from_node(v, out)
+                extract_snipers_from_node(v, out)
     elif isinstance(node, list):
         for item in node:
-            if isinstance(item, str) and item.strip():
-                out.add(item.strip().lower())
-            else:
-                extract_weapons_from_node(item, out)
+            if isinstance(item, str):
+                low = item.strip().lower()
+                if low in SNIPER_NAMES:
+                    out.add(low)
+            elif isinstance(item, (dict, list)):
+                extract_snipers_from_node(item, out)
 
 
-def extract_player_weapons(player_dict: dict) -> set[str]:
+def extract_player_snipers(player_dict: dict) -> set[str]:
     found: set[str] = set()
     for k in INVENTORY_KEYS:
-        if k in player_dict and isinstance(player_dict[k], (dict, list)):
-            extract_weapons_from_node(player_dict[k], found)
+        val = player_dict.get(k)
+        if isinstance(val, (dict, list)):
+            extract_snipers_from_node(val, found)
     return found
 
 
@@ -137,10 +149,11 @@ def parse_series_file(
     valid_games: dict[str, dict],
     roster_agent: dict[tuple[str, str, str], str],
 ) -> tuple[list[dict], dict[str, int]]:
-    stats = {"rollbacks_skipped": 0, "snapshots_seen": 0, "kills_seen": 0}
+    stats = {"rollbacks_skipped": 0, "snapshots_seen": 0, "kills_seen": 0, "clamped": 0}
 
     # State-derived totals (preferred)
     ss_players: dict[tuple[str, str], dict] = {}
+    ss_players_rank: dict[tuple[str, str], tuple[int, int, int]] = {}
     ss_rounds: dict[str, int] = {}
 
     # Event-derived fallback totals
@@ -150,12 +163,14 @@ def parse_series_file(
     ev_rounds_seen: dict[str, set] = defaultdict(set)
     ev_round_counter: dict[str, int] = defaultdict(int)
 
-    # Weapon tracking (distinct round keys per game_id, player_id)
-    op_rounds: dict[tuple[str, str], set] = defaultdict(set)
-    sniper_rounds: dict[tuple[str, str], set] = defaultdict(set)
+    # Separate weapon round sets so seq: and seg: keys never double-count the same round
+    ss_op_rounds: dict[tuple[str, str], set] = defaultdict(set)
+    ss_sniper_rounds: dict[tuple[str, str], set] = defaultdict(set)
+    ev_op_rounds: dict[tuple[str, str], set] = defaultdict(set)
+    ev_sniper_rounds: dict[tuple[str, str], set] = defaultdict(set)
 
     current_game_id: str | None = None
-    current_round_key: dict[str, str] = {}
+    ev_round_key: dict[str, str] = {}
 
     with open_zst_text(path) as f:
         for line in f:
@@ -167,14 +182,10 @@ def parse_series_file(
             except json.JSONDecodeError:
                 continue
 
-            events = rec.get("events") if isinstance(rec.get("events"), list) else [rec]
-            wrapper_state = rec.get("seriesState") if isinstance(rec.get("seriesState"), dict) else None
+            raw_events = rec.get("events")
+            events = raw_events if isinstance(raw_events, list) else [rec]
 
-            # Track seriesState snapshots
-            states_to_check = []
-            if wrapper_state is not None:
-                states_to_check.append(wrapper_state)
-
+            non_rollback_events: list[tuple[dict, str]] = []
             for ev in events:
                 if not isinstance(ev, dict):
                     continue
@@ -182,12 +193,19 @@ def parse_series_file(
                 if is_rollback_event(ev, etype):
                     stats["rollbacks_skipped"] += 1
                     continue
+                non_rollback_events.append((ev, etype))
 
+            # Skip wrapper_state if all events on this line were rollbacks
+            states_to_check = []
+            wrapper_state = rec.get("seriesState") if isinstance(rec.get("seriesState"), dict) else None
+            if wrapper_state is not None and (non_rollback_events or not events):
+                states_to_check.append(wrapper_state)
+
+            for ev, etype in non_rollback_events:
                 ev_state = ev.get("seriesState")
                 if isinstance(ev_state, dict):
                     states_to_check.append(ev_state)
 
-                # Detect active game / round transitions
                 low = etype.lower()
                 target = ev.get("target") if isinstance(ev.get("target"), dict) else {}
                 actor = ev.get("actor") if isinstance(ev.get("actor"), dict) else {}
@@ -204,15 +222,14 @@ def parse_series_file(
                     else:
                         ev_round_counter[current_game_id] += 1
                         r_key = f"cnt:{ev_round_counter[current_game_id]}"
-                    current_round_key[current_game_id] = r_key
+                    ev_round_key[current_game_id] = r_key
                     ev_rounds_seen[current_game_id].add(r_key)
 
                 if "ended-round" in low and current_game_id:
-                    r_key = current_round_key.get(current_game_id)
+                    r_key = ev_round_key.get(current_game_id)
                     if r_key:
                         ev_rounds_seen[current_game_id].add(r_key)
 
-                # Fallback combat tracking from kill events
                 if "killed-player" in low and current_game_id:
                     stats["kills_seen"] += 1
                     killer_id = str(actor.get("id") or "")
@@ -226,18 +243,22 @@ def parse_series_file(
                         if aid:
                             ev_assists[(current_game_id, aid)] += 1
 
-                    # Check actor/target weapon snapshot if embedded
-                    r_key = current_round_key.get(current_game_id)
+                    r_key = ev_round_key.get(current_game_id)
                     if r_key:
                         for pnode in (actor, target):
                             pid = str(pnode.get("id") or "")
+                            if not pid or r_key in ev_op_rounds[(current_game_id, pid)]:
+                                continue
                             pstate = pnode.get("state") if isinstance(pnode.get("state"), dict) else {}
-                            weapons = extract_player_weapons(pstate) if pstate else set()
-                            if pid and weapons:
-                                if weapons & OP_NAMES:
-                                    op_rounds[(current_game_id, pid)].add(r_key)
-                                if weapons & SNIPER_NAMES:
-                                    sniper_rounds[(current_game_id, pid)].add(r_key)
+                            if not pstate:
+                                continue
+                            snipers = extract_player_snipers(pstate)
+                            if not snipers and isinstance(pstate.get("game"), dict):
+                                snipers = extract_player_snipers(pstate["game"])
+                            if snipers:
+                                ev_sniper_rounds[(current_game_id, pid)].add(r_key)
+                                if snipers & OP_NAMES:
+                                    ev_op_rounds[(current_game_id, pid)].add(r_key)
 
             # Process seriesState snapshots
             for st in states_to_check:
@@ -248,20 +269,14 @@ def parse_series_file(
                     gid = str(g.get("id") or "")
                     if gid not in valid_games:
                         continue
-                    current_game_id = gid
 
-                    segments = g.get("segments") if isinstance(g.get("segments"), list) else []
-                    if segments:
-                        ss_rounds[gid] = max(ss_rounds.get(gid, 0), len(segments))
-                        last_seg = segments[-1] if isinstance(segments[-1], dict) else {}
-                        seg_id = last_seg.get("id") or last_seg.get("sequenceNumber") or len(segments)
-                        current_round_key[gid] = f"seg:{seg_id}"
-                    elif g.get("sequenceNumber") is not None:
-                        current_round_key.setdefault(gid, f"gseq:{g.get('sequenceNumber')}")
+                    g_finished = is_true(g.get("finished"))
+                    g_started = is_true(g.get("started")) if "started" in g else True
+                    if g_started and not g_finished:
+                        current_game_id = gid
+                    elif current_game_id is None:
+                        current_game_id = gid
 
-                    r_key = current_round_key.get(gid)
-
-                    # Also sum team score as a reliable round-count fallback
                     teams = g.get("teams") or []
                     score_sum = 0
                     has_score = False
@@ -270,8 +285,20 @@ def parse_series_file(
                         if sc is not None:
                             score_sum += sc
                             has_score = True
-                    if has_score and score_sum > 0:
-                        ss_rounds[gid] = max(ss_rounds.get(gid, 0), score_sum)
+
+                    segments = g.get("segments") if isinstance(g.get("segments"), list) else []
+                    seg_count = len(segments)
+                    r_key: str | None = None
+                    if segments:
+                        last_seg = segments[-1] if isinstance(segments[-1], dict) else {}
+                        seg_id = last_seg.get("id") or last_seg.get("sequenceNumber") or seg_count
+                        r_key = f"seg:{seg_id}"
+                    elif has_score:
+                        r_key = f"sc:{score_sum}"
+
+                    round_progress = max(seg_count, score_sum if has_score else 0)
+                    if round_progress > 0:
+                        ss_rounds[gid] = max(ss_rounds.get(gid, 0), round_progress)
 
                     for t in teams:
                         for p in t.get("players") or []:
@@ -285,20 +312,26 @@ def parse_series_file(
                             deaths = get_int(p, "deaths")
                             assists = get_int(p, "killAssistsGiven", "assists")
                             if kills is not None or deaths is not None:
-                                ss_players[(gid, pid)] = {
-                                    "kills": kills or 0,
-                                    "deaths": deaths or 0,
-                                    "assists": assists or 0,
-                                }
+                                k_val = kills or 0
+                                d_val = deaths or 0
+                                a_val = assists or 0
+                                rank = (1 if g_finished else 0, round_progress, k_val + d_val + a_val)
+                                if rank >= ss_players_rank.get((gid, pid), (-1, -1, -1)):
+                                    ss_players_rank[(gid, pid)] = rank
+                                    ss_players[(gid, pid)] = {
+                                        "kills": k_val,
+                                        "deaths": d_val,
+                                        "assists": a_val,
+                                    }
 
-                            weapons = extract_player_weapons(p)
-                            if r_key and weapons:
-                                if weapons & OP_NAMES:
-                                    op_rounds[(gid, pid)].add(r_key)
-                                if weapons & SNIPER_NAMES:
-                                    sniper_rounds[(gid, pid)].add(r_key)
+                            if r_key and r_key not in ss_op_rounds[(gid, pid)]:
+                                snipers = extract_player_snipers(p)
+                                if snipers:
+                                    ss_sniper_rounds[(gid, pid)].add(r_key)
+                                    if snipers & OP_NAMES:
+                                        ss_op_rounds[(gid, pid)].add(r_key)
 
-    # Build output rows for every valid (game_id, player_id) we observed
+    # Build output rows for every valid (game_id, player_id) observed
     keys_seen = set(ss_players.keys()) | set(ev_kills.keys()) | set(ev_deaths.keys())
     rows: list[dict] = []
 
@@ -317,6 +350,15 @@ def parse_series_file(
             a = ev_assists.get((gid, pid), 0)
             source = "events_fallback"
 
+        op_set = ss_op_rounds.get((gid, pid)) or ev_op_rounds.get((gid, pid), set())
+        sniper_set = ss_sniper_rounds.get((gid, pid)) or ev_sniper_rounds.get((gid, pid), set())
+        op_count = len(op_set)
+        sniper_count = len(sniper_set)
+        if rounds > 0 and (op_count > rounds or sniper_count > rounds):
+            stats["clamped"] += 1
+            op_count = min(op_count, rounds)
+            sniper_count = min(sniper_count, rounds)
+
         rows.append({
             "series_id": series_id,
             "game_id": gid,
@@ -327,8 +369,8 @@ def parse_series_file(
             "kills": k,
             "deaths": d,
             "assists": a,
-            "op_rounds": len(op_rounds.get((gid, pid), set())),
-            "sniper_rounds": len(sniper_rounds.get((gid, pid), set())),
+            "op_rounds": op_count,
+            "sniper_rounds": sniper_count,
             "stats_source": source,
         })
 
@@ -347,7 +389,7 @@ def main() -> None:
     games_by_series, roster_agent = load_valid_meta()
 
     all_zst = sorted(VAL_DIR.rglob("*.zst"))
-    event_files = [p for p in all_zst if "events_" in p.name and "ability" not in str(p).lower()]
+    event_files = [p for p in all_zst if "events_" in p.name and "ability" not in p.name.lower()]
     if not event_files:
         sys.exit(f"No events_*.zst files found under {VAL_DIR}")
 
@@ -364,10 +406,12 @@ def main() -> None:
     ]
     total_rows = 0
     matched_series = 0
+    series_with_rows = 0
+    games_written: set[tuple[str, str]] = set()
     source_counts: dict[str, int] = defaultdict(int)
     total_op_hits = 0
     total_rollbacks = 0
-    sample_rows: list[dict] = []
+    total_clamped = 0
 
     with open(OUT_PATH, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fields)
@@ -382,25 +426,30 @@ def main() -> None:
 
             rows, st = parse_series_file(path, sid, valid_games, roster_agent)
             total_rollbacks += st["rollbacks_skipped"]
+            total_clamped += st["clamped"]
+            if rows:
+                series_with_rows += 1
 
             for r in rows:
                 writer.writerow(r)
                 total_rows += 1
+                games_written.add((sid, r["game_id"]))
                 source_counts[r["stats_source"]] += 1
                 total_op_hits += r["op_rounds"]
-                if len(sample_rows) < 5:
-                    sample_rows.append(r)
 
             if idx % 25 == 0 or idx == len(event_files):
                 elapsed = time.time() - t0
-                print(f"[{idx}/{len(event_files)}] matched={matched_series} rows={total_rows} elapsed={elapsed:.1f}s")
+                print(
+                    f"[{idx}/{len(event_files)}] series={series_with_rows} "
+                    f"games={len(games_written)} rows={total_rows} elapsed={elapsed:.1f}s",
+                    flush=True,
+                )
 
-    print(f"\nWrote {total_rows} rows -> {OUT_PATH}")
-    print(f"Sources: {dict(source_counts)} | rollbacks skipped: {total_rollbacks} | total op_round hits: {total_op_hits}")
-    if sample_rows:
-        print("Sample rows:")
-        for r in sample_rows:
-            print(" ", r)
+    print(f"\nWrote {total_rows} rows across {series_with_rows} series / {len(games_written)} games -> {OUT_PATH}")
+    print(
+        f"Sources: {dict(source_counts)} | rollbacks skipped: {total_rollbacks} "
+        f"| clamped: {total_clamped} | total op_round hits: {total_op_hits}"
+    )
 
 
 if __name__ == "__main__":

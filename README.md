@@ -1,3 +1,4 @@
+
 # VAL-SCOUT
 
 Cross-season VALORANT opponent scouting and predicted team composition web app built with **Flask** and **vanilla JavaScript** for the **Cloud9 x JetBrains: Sky's The Limit Hackathon 2026**.
