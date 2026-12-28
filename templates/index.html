@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VAL-SCOUT · Pre-Match Agent Profiler</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">VS</div>
+        <div>
+          <h1 class="brand-title">VAL-SCOUT</h1>
+          <p class="brand-sub">Cross-Season Pre-Match Agent Profiler</p>
+        </div>
+      </div>
+      <div id="data-status" class="status-pill" aria-live="polite">Loading dataset…</div>
+    </header>
+
+    <main>
+      <section class="panel controls-panel" aria-label="Match Setup">
+        <div class="controls-grid">
+          <div class="field field-team">
+            <label class="field-label" for="team-search">Opponent Team</label>
+            <div class="combo" id="team-combo">
+              <input
+                type="text"
+                id="team-search"
+                class="combo-input"
+                placeholder="Search team or past tag…"
+                autocomplete="off"
+                spellcheck="false"
+                aria-expanded="false"
+                aria-controls="team-listbox"
+                aria-autocomplete="list"
+              />
+              <button
+                type="button"
+                id="team-clear"
+                class="combo-clear"
+                aria-label="Clear team filter"
+                hidden
+              >&times;</button>
+              <ul id="team-listbox" class="combo-list" role="listbox" hidden></ul>
+            </div>
+          </div>
+
+          <div class="field field-map">
+            <label class="field-label" for="map-select">Map</label>
+            <select id="map-select" class="select">
+              <option value="">Select map…</option>
+            </select>
+          </div>
+
+          <div class="field field-year">
+            <span class="field-label" id="year-label">Season</span>
+            <div class="segmented" role="group" aria-labelledby="year-label">
+              <button type="button" class="seg-btn active" data-year="all">All</button>
+              <button type="button" class="seg-btn" data-year="2026">2026</button>
+              <button type="button" class="seg-btn" data-year="2025">2025</button>
+            </div>
+          </div>
+
+          <div class="field field-patch">
+            <label class="field-label" for="patch-select">Patch</label>
+            <select id="patch-select" class="select">
+              <option value="all">All patches</option>
+            </select>
+          </div>
+
+          <div class="field field-actions">
+            <span class="field-label sr-only">Actions</span>
+            <div class="actions-row">
+              <button type="button" id="scout-btn" class="btn btn-primary">Scout</button>
+              <button type="button" id="reset-btn" class="btn btn-ghost">Reset</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel lineup-panel" aria-label="Enemy Lineup Override Slots">
+        <div class="lineup-header">
+          <div class="lineup-title-wrap">
+            <h2 class="lineup-title">Enemy Lineup</h2>
+            <p class="lineup-hint">
+              Pick a team to auto-fill its latest roster, or swap any slot to scout stand-ins and transfers across seasons.
+            </p>
+          </div>
+          <span id="override-summary" class="override-summary" hidden></span>
+        </div>
+        <div id="player-slots" class="slots-grid"></div>
+      </section>
+
+      <div id="status-banner" class="status-banner" role="alert" hidden></div>
+
+      <section class="results-section" aria-label="Player Agent Profiles">
+        <section id="predicted-comp" class="panel comp-panel" aria-label="Predicted Enemy Composition" hidden></section>
+        <div id="cards-meta" class="cards-meta" hidden></div>
+        <div id="cards-grid" class="cards-grid">
+          <div class="placeholder-card">
+            <h3>Ready to scout</h3>
+            <p>
+              Select an <strong>Opponent Team</strong> (or fill any of the 5 player slots manually) and pick a <strong>Map</strong> to pull career agent pick rates, win rates, and team history.
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</body>
+</html>

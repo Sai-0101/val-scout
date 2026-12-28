@@ -1,0 +1,13 @@
+# Virtual environment & OS junk
+.venv/
+__pycache__/
+.env
+
+# Sky's The Limit licensed data & derived extracts (must NOT be committed)
+stl-hackathon-2026-grid-starter/
+*.zst
+*.jsonl
+*.parquet
+*.sqlite
+*.duckdb
+data/
