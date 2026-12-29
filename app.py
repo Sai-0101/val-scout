@@ -1,11 +1,16 @@
 import csv
 import json
+import os
 from collections import defaultdict
 from pathlib import Path
 from flask import Flask, jsonify, render_template, request
 
 app = Flask(__name__)
-DATA_DIR = Path(__file__).resolve().parent / "data"
+
+_env_data_dir = os.environ.get("DATA_DIR", "").strip()
+DATA_DIR = Path(_env_data_dir) if _env_data_dir else Path(__file__).resolve().parent / "data"
+
+
 @app.after_request
 def add_noindex_header(response):
     response.headers["X-Robots-Tag"] = "noindex, nofollow"
@@ -24,6 +29,8 @@ def health():
         "has_combat": files["player_combat.csv"],
         "files": files,
     }, (200 if data_loaded else 503)
+
+
 # Load Phase 1 index once at startup
 with open(DATA_DIR / "lookup.json", encoding="utf-8-sig") as f:
     LOOKUP = json.load(f)
