@@ -6,7 +6,24 @@ from flask import Flask, jsonify, render_template, request
 
 app = Flask(__name__)
 DATA_DIR = Path(__file__).resolve().parent / "data"
+@app.after_request
+def add_noindex_header(response):
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response
 
+
+@app.route("/health")
+def health():
+    base = str(DATA_DIR)
+    required = ("lookup.json", "player_games.csv", "player_combat.csv")
+    files = {name: os.path.isfile(os.path.join(base, name)) for name in required}
+    data_loaded = files["lookup.json"] and files["player_games.csv"]
+    return {
+        "status": "ok" if data_loaded else "degraded",
+        "data_loaded": data_loaded,
+        "has_combat": files["player_combat.csv"],
+        "files": files,
+    }, (200 if data_loaded else 503)
 # Load Phase 1 index once at startup
 with open(DATA_DIR / "lookup.json", encoding="utf-8-sig") as f:
     LOOKUP = json.load(f)
